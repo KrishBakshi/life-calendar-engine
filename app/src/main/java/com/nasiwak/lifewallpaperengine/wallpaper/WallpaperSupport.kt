@@ -1,0 +1,399 @@
+package com.nasiwak.lifewallpaperengine.wallpaper
+
+import android.app.WallpaperManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.Build
+import android.text.TextPaint
+import android.util.Size
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ListenableWorker
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.nasiwak.lifewallpaperengine.data.WallpaperConfigStore
+import com.nasiwak.lifewallpaperengine.model.DaysLayoutMode
+import com.nasiwak.lifewallpaperengine.model.WallpaperConfig
+import com.nasiwak.lifewallpaperengine.model.WallpaperMode
+import com.nasiwak.lifewallpaperengine.model.WallpaperTarget
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+object WallpaperApplier {
+    suspend fun apply(context: Context, config: WallpaperConfig): kotlin.Result<Unit> = withContext(Dispatchers.Default) {
+        runCatching {
+            val size = DisplaySizeResolver.resolve(context, config)
+            val bitmap = WallpaperRenderer.render(config = config, width = size.width, height = size.height)
+            val manager = WallpaperManager.getInstance(context)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val which = when (config.target) {
+                    WallpaperTarget.HOME -> WallpaperManager.FLAG_SYSTEM
+                    WallpaperTarget.LOCK -> WallpaperManager.FLAG_LOCK
+                    WallpaperTarget.BOTH -> WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
+                }
+                manager.setBitmap(bitmap, null, true, which)
+            } else {
+                manager.setBitmap(bitmap)
+            }
+            Unit
+        }
+    }
+}
+
+object WallpaperScheduler {
+    private const val UNIQUE_WORK_NAME = "daily_wallpaper_refresh"
+
+    fun update(context: Context, config: WallpaperConfig) {
+        if (config.scheduleEnabled) {
+            schedule(context, config)
+        } else {
+            cancel(context)
+        }
+    }
+
+    fun schedule(context: Context, config: WallpaperConfig) {
+        val work = OneTimeWorkRequestBuilder<WallpaperUpdateWorker>()
+            .setInitialDelay(delayUntilNextRun(config))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            UNIQUE_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            work,
+        )
+    }
+
+    fun cancel(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+    }
+
+    fun nextRun(config: WallpaperConfig, now: ZonedDateTime = ZonedDateTime.now()): ZonedDateTime {
+        var next = now.withHour(config.scheduleHour).withMinute(config.scheduleMinute).withSecond(0).withNano(0)
+        if (!next.isAfter(now)) {
+            next = next.plusDays(1)
+        }
+        return next
+    }
+
+    private fun delayUntilNextRun(config: WallpaperConfig): Duration =
+        Duration.between(ZonedDateTime.now(), nextRun(config))
+}
+
+class WallpaperUpdateWorker(
+    appContext: Context,
+    workerParams: WorkerParameters,
+) : CoroutineWorker(appContext, workerParams) {
+    override suspend fun doWork(): ListenableWorker.Result {
+        val config = WallpaperConfigStore.load(applicationContext)
+        if (!config.scheduleEnabled) {
+            return ListenableWorker.Result.success()
+        }
+
+        val applied = WallpaperApplier.apply(applicationContext, config)
+        return if (applied.isSuccess) {
+            WallpaperScheduler.schedule(applicationContext, config)
+            ListenableWorker.Result.success()
+        } else {
+            ListenableWorker.Result.retry()
+        }
+    }
+}
+
+class WallpaperRescheduleReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val config = WallpaperConfigStore.load(context)
+        WallpaperScheduler.update(context, config)
+    }
+}
+
+private object DisplaySizeResolver {
+    fun resolve(context: Context, config: WallpaperConfig): Size {
+        val metrics = context.resources.displayMetrics
+        val screenWidth = metrics.widthPixels
+        val screenHeight = metrics.heightPixels
+        val targetWidth = config.deviceProfile.width
+        val targetHeight = config.deviceProfile.height
+        val width = if (targetWidth > 0) targetWidth else screenWidth
+        val height = if (targetHeight > 0) targetHeight else screenHeight
+        return Size(width, height)
+    }
+}
+
+object WallpaperRenderer {
+    fun render(
+        config: WallpaperConfig,
+        width: Int,
+        height: Int,
+        now: ZonedDateTime = ZonedDateTime.now(),
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(parseColor(config.palette.background))
+
+        when (config.wallpaperMode) {
+            WallpaperMode.YEAR_MONTHS -> drawYearMonths(canvas, config, width, height, now)
+            WallpaperMode.YEAR_DAYS -> drawYearDays(canvas, config, width, height, now)
+            WallpaperMode.LIFE -> drawLife(canvas, config, width, height, now)
+        }
+        return bitmap
+    }
+
+    private fun drawYearMonths(
+        canvas: Canvas,
+        config: WallpaperConfig,
+        width: Int,
+        height: Int,
+        now: ZonedDateTime,
+    ) {
+        val today = now.toLocalDate()
+        val currentYear = today.year
+        val aspectRatio = height.toFloat() / width.toFloat()
+        val topPadding = if (aspectRatio > 2f) max(config.topPaddingRatio, 0.28f) else config.topPaddingRatio
+        val sidePadding = when {
+            aspectRatio > 2.1f -> min(config.sidePaddingRatio, 0.12f)
+            aspectRatio > 2f -> min(config.sidePaddingRatio, 0.15f)
+            else -> config.sidePaddingRatio
+        }
+
+        val safeTop = height * topPadding
+        val safeBottom = height * config.bottomPaddingRatio
+        val safeHeight = height - safeTop - safeBottom
+        val paddingX = width * sidePadding
+        val availableWidth = width - (paddingX * 2f)
+        val cellWidth = availableWidth / 3f
+        val maxDotSizeH = cellWidth / 8f
+        val maxMonthBlockHeight = safeHeight / 4f
+        val maxDotSizeV = maxMonthBlockHeight / 9f
+        val dotSize = min(min(maxDotSizeH, maxDotSizeV), 20f)
+        val dotGap = dotSize * config.dotSpacingRatio
+        val labelSize = dotSize * 1.6f
+        val monthBlockHeight = labelSize + dotSize + (6f * dotSize) + (5f * dotGap)
+        val rowGap = labelSize
+        val statsFontSize = labelSize
+        val statsMargin = rowGap * 2.5f
+        val gridHeight = (4f * monthBlockHeight) + (3f * rowGap)
+        val totalHeight = gridHeight + if (config.showStats) statsMargin + statsFontSize else 0f
+        val startY = max(safeTop * 0.9f, safeTop + ((safeHeight - totalHeight) / 2f))
+
+        val monthLabelPaint = textPaint(config.palette.text, labelSize, true).apply {
+            textAlign = Paint.Align.CENTER
+        }
+
+        repeat(12) { monthIndex ->
+            val colIndex = monthIndex % 3
+            val rowIndex = monthIndex / 3
+            val monthStartX = paddingX + (colIndex * cellWidth)
+            val monthTopY = startY + (rowIndex * (monthBlockHeight + rowGap))
+            val labelY = monthTopY + labelSize
+            val gridStartX = monthStartX + ((cellWidth - ((7f * dotSize) + (6f * dotGap))) / 2f)
+            val gridStartY = labelY + dotSize
+            val ym = YearMonth.of(currentYear, monthIndex + 1)
+            val offset = weekdayOffset(LocalDate.of(currentYear, monthIndex + 1, 1), config.isMondayFirst)
+
+            canvas.drawText(ym.month.name.take(3), monthStartX + (cellWidth / 2f), labelY, monthLabelPaint)
+
+            for (cell in 0 until 42) {
+                val dayNumber = cell - offset + 1
+                if (dayNumber !in 1..ym.lengthOfMonth()) continue
+                val row = cell / 7
+                val column = cell % 7
+                val day = LocalDate.of(currentYear, monthIndex + 1, dayNumber)
+                val color = dayColor(config, day, today)
+                canvas.drawCircle(
+                    gridStartX + (column * (dotSize + dotGap)) + (dotSize / 2f),
+                    gridStartY + (row * (dotSize + dotGap)) + (dotSize / 2f),
+                    dotSize / 2f,
+                    fillPaint(color),
+                )
+            }
+        }
+
+        if (config.showStats) {
+            val totalDays = today.lengthOfYear()
+            val stats = "${totalDays - today.dayOfYear}d left - ${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%"
+            canvas.drawText(
+                stats,
+                width / 2f,
+                startY + gridHeight + statsMargin,
+                textPaint(config.palette.text, statsFontSize).apply { textAlign = Paint.Align.CENTER },
+            )
+        }
+    }
+
+    private fun drawYearDays(
+        canvas: Canvas,
+        config: WallpaperConfig,
+        width: Int,
+        height: Int,
+        now: ZonedDateTime,
+    ) {
+        val today = now.toLocalDate()
+        val currentYear = today.year
+        val totalDays = today.lengthOfYear()
+        val aspectRatio = height.toFloat() / width.toFloat()
+        val topPadding = if (aspectRatio > 2f) max(config.topPaddingRatio, 0.28f) else config.topPaddingRatio
+        val sidePadding = when {
+            aspectRatio > 2.1f -> min(config.sidePaddingRatio, 0.12f)
+            aspectRatio > 2f -> min(config.sidePaddingRatio, 0.15f)
+            else -> config.sidePaddingRatio
+        }
+
+        val safeTop = height * topPadding
+        val safeBottom = height * config.bottomPaddingRatio
+        val safeHeight = height - safeTop - safeBottom
+        val paddingX = width * sidePadding
+        val availableWidth = width - (paddingX * 2f)
+        val colsPerRow = 14
+        val startOffset = if (config.daysLayoutMode == DaysLayoutMode.CALENDAR) {
+            weekdayOffset(LocalDate.of(currentYear, 1, 1), config.isMondayFirst)
+        } else {
+            0
+        }
+
+        val rows = ceil((startOffset + totalDays) / colsPerRow.toFloat()).toInt()
+        val maxDotSizeH = availableWidth / colsPerRow
+        val maxDotSizeV = safeHeight / (rows + 2f)
+        val dotSize = min(maxDotSizeH, maxDotSizeV) * 0.7f
+        val dotGap = dotSize * config.dotSpacingRatio * 0.5f
+        val gridWidth = colsPerRow * (dotSize + dotGap) - dotGap
+        val gridHeight = rows * (dotSize + dotGap) - dotGap
+        val statsFontSize = dotSize * 0.8f
+        val statsMargin = dotSize * 2f
+        val startX = paddingX + ((availableWidth - gridWidth) / 2f)
+        val startY = safeTop + ((safeHeight - gridHeight - statsMargin - statsFontSize) / 2f)
+
+        for (dayOfYear in 1..totalDays) {
+            val cellIndex = dayOfYear - 1 + startOffset
+            val row = cellIndex / colsPerRow
+            val col = cellIndex % colsPerRow
+            val color = when {
+                dayOfYear < today.dayOfYear -> config.palette.past
+                dayOfYear == today.dayOfYear -> config.palette.current
+                else -> config.palette.future
+            }
+            canvas.drawCircle(
+                startX + (col * (dotSize + dotGap)) + (dotSize / 2f),
+                startY + (row * (dotSize + dotGap)) + (dotSize / 2f),
+                dotSize / 2f,
+                fillPaint(color),
+            )
+        }
+
+        if (config.showStats) {
+            val stats = "${totalDays - today.dayOfYear}d left - ${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%"
+            canvas.drawText(
+                stats,
+                width / 2f,
+                startY + gridHeight + statsMargin,
+                textPaint(config.palette.text, statsFontSize).apply { textAlign = Paint.Align.CENTER },
+            )
+        }
+    }
+
+    private fun drawLife(
+        canvas: Canvas,
+        config: WallpaperConfig,
+        width: Int,
+        height: Int,
+        now: ZonedDateTime,
+    ) {
+        val totalDots = 4160
+        val weeksLived = ChronoUnit.WEEKS.between(config.birthDate, now.toLocalDate()).coerceIn(0, totalDots.toLong()).toInt()
+        val aspectRatio = height.toFloat() / width.toFloat()
+        val topPadding = if (aspectRatio > 2f) max(config.topPaddingRatio, 0.28f) else config.topPaddingRatio
+        val sidePadding = when {
+            aspectRatio > 2.1f -> min(config.sidePaddingRatio, 0.08f)
+            aspectRatio > 2f -> min(config.sidePaddingRatio, 0.09f)
+            else -> config.sidePaddingRatio
+        }
+
+        val safeTop = height * topPadding
+        val safeBottom = height * config.bottomPaddingRatio
+        val availableWidth = width - (2f * width * sidePadding)
+        val availableHeight = height - safeTop - safeBottom
+        val outputRatio = availableWidth / availableHeight
+        val cols = max(40, floor(sqrt(totalDots * outputRatio)).toInt())
+        val rows = ceil(totalDots / cols.toFloat()).toInt()
+        val gapRatio = min(config.dotSpacingRatio, 0.5f)
+        val dotSizeFromWidth = availableWidth / (cols + ((cols - 1) * gapRatio))
+        val dotSizeFromHeight = availableHeight / (rows + ((rows - 1) * gapRatio))
+        val dotSize = floor(min(dotSizeFromWidth, dotSizeFromHeight))
+        val gap = max(1f, floor(dotSize * gapRatio))
+        val gridWidth = (cols * dotSize) + ((cols - 1) * gap)
+        val gridHeight = (rows * dotSize) + ((rows - 1) * gap)
+        val startX = max(width * sidePadding, (width - gridWidth) / 2f)
+        val startY = max(safeTop * 0.9f, safeTop + ((availableHeight - gridHeight) / 2f))
+
+        for (index in 0 until totalDots) {
+            val row = index / cols
+            val col = index % cols
+            val color = when {
+                index < weeksLived -> config.palette.past
+                index == weeksLived -> config.palette.current
+                else -> config.palette.future
+            }
+            canvas.drawCircle(
+                startX + (col * (dotSize + gap)) + (dotSize / 2f),
+                startY + (row * (dotSize + gap)) + (dotSize / 2f),
+                dotSize / 2f,
+                fillPaint(color),
+            )
+        }
+
+        if (config.showStats) {
+            val lifePct = "%.1f%% to 80".format((weeksLived / totalDots.toFloat()) * 100f)
+            canvas.drawText(
+                lifePct,
+                width / 2f,
+                startY + gridHeight + (height * 0.03f),
+                textPaint(config.palette.text, width * 0.035f).apply { textAlign = Paint.Align.CENTER },
+            )
+        }
+    }
+
+    private fun fillPaint(color: String) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        this.color = parseColor(color)
+    }
+
+    private fun textPaint(color: String, size: Float, fakeBold: Boolean = false) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = parseColor(color)
+        textSize = size
+        isFakeBoldText = fakeBold
+    }
+
+    private fun parseColor(value: String): Int = runCatching { Color.parseColor(value) }.getOrDefault(Color.WHITE)
+
+    private fun dayColor(config: WallpaperConfig, day: LocalDate, today: LocalDate): String = when {
+        day.isBefore(today) -> config.palette.past
+        day.isEqual(today) -> config.palette.current
+        else -> config.palette.future
+    }
+
+    private fun weekdayOffset(date: LocalDate, mondayFirst: Boolean): Int {
+        val day = date.dayOfWeek.value
+        return if (mondayFirst) {
+            day - 1
+        } else {
+            if (day == DayOfWeek.SUNDAY.value) 0 else day
+        }
+    }
+
+}
