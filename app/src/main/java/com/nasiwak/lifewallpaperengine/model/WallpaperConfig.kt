@@ -12,6 +12,7 @@ import kotlinx.serialization.encoding.Encoder
 @Serializable
 enum class WallpaperMode {
     YEAR_MONTHS,
+    YEAR_QUARTERS,
     YEAR_DAYS,
     LIFE,
 }

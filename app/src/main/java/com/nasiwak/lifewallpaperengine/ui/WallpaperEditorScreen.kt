@@ -126,7 +126,7 @@ fun LifeWallpaperApp(viewModel: WallpaperViewModel) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Reference variants: Life, Year / Months, Year / Days / Continuous, and Year / Days / Calendar.",
+                text = "Modes: Life, Year / Months, Year / Quarters, Year / Days / Continuous, and Year / Days / Calendar.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -183,6 +183,7 @@ fun LifeWallpaperApp(viewModel: WallpaperViewModel) {
                     labelFor = { mode ->
                         when (mode) {
                             WallpaperMode.YEAR_MONTHS -> "Year / Months"
+                            WallpaperMode.YEAR_QUARTERS -> "Year / Quarters"
                             WallpaperMode.YEAR_DAYS -> "Year / Days"
                             WallpaperMode.LIFE -> "Life"
                         }
