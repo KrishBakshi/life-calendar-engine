@@ -266,12 +266,16 @@ object WallpaperRenderer {
 
         if (config.showStats) {
             val totalDays = today.lengthOfYear()
-            val stats = "${totalDays - today.dayOfYear}d left - ${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%"
-            canvas.drawText(
-                stats,
-                width / 2f,
-                statsY,
-                textPaint(config.palette.text, statsFontSize).apply { textAlign = Paint.Align.CENTER },
+            drawDualToneStats(
+                canvas = canvas,
+                centerX = width / 2f,
+                baselineY = statsY,
+                leftText = "${totalDays - today.dayOfYear}d left",
+                rightText = "${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%",
+                fontSize = statsFontSize,
+                currentColor = config.palette.current,
+                futureColor = config.palette.future,
+                separatorColor = config.palette.text,
             )
         }
     }
@@ -348,12 +352,16 @@ object WallpaperRenderer {
 
         if (config.showStats) {
             val totalDays = today.lengthOfYear()
-            val stats = "${totalDays - today.dayOfYear}d left - ${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%"
-            canvas.drawText(
-                stats,
-                width / 2f,
-                startY + gridHeight + statsMargin,
-                textPaint(config.palette.text, statsFontSize).apply { textAlign = Paint.Align.CENTER },
+            drawDualToneStats(
+                canvas = canvas,
+                centerX = width / 2f,
+                baselineY = startY + gridHeight + statsMargin,
+                leftText = "${totalDays - today.dayOfYear}d left",
+                rightText = "${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%",
+                fontSize = statsFontSize,
+                currentColor = config.palette.current,
+                futureColor = config.palette.future,
+                separatorColor = config.palette.text,
             )
         }
     }
@@ -418,12 +426,16 @@ object WallpaperRenderer {
         }
 
         if (config.showStats) {
-            val stats = "${totalDays - today.dayOfYear}d left - ${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%"
-            canvas.drawText(
-                stats,
-                width / 2f,
-                startY + gridHeight + statsMargin,
-                textPaint(config.palette.text, statsFontSize).apply { textAlign = Paint.Align.CENTER },
+            drawDualToneStats(
+                canvas = canvas,
+                centerX = width / 2f,
+                baselineY = startY + gridHeight + statsMargin,
+                leftText = "${totalDays - today.dayOfYear}d left",
+                rightText = "${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%",
+                fontSize = statsFontSize,
+                currentColor = config.palette.current,
+                futureColor = config.palette.future,
+                separatorColor = config.palette.text,
             )
         }
     }
@@ -498,6 +510,33 @@ object WallpaperRenderer {
         this.color = parseColor(color)
         textSize = size
         isFakeBoldText = fakeBold
+    }
+
+    private fun drawDualToneStats(
+        canvas: Canvas,
+        centerX: Float,
+        baselineY: Float,
+        leftText: String,
+        rightText: String,
+        fontSize: Float,
+        currentColor: String,
+        futureColor: String,
+        separatorColor: String,
+    ) {
+        val leftPaint = textPaint(currentColor, fontSize, true).apply { textAlign = Paint.Align.LEFT }
+        val separatorPaint = textPaint(separatorColor, fontSize).apply { textAlign = Paint.Align.LEFT }
+        val rightPaint = textPaint(futureColor, fontSize, true).apply { textAlign = Paint.Align.LEFT }
+        val separator = " - "
+        val totalWidth =
+            leftPaint.measureText(leftText) +
+            separatorPaint.measureText(separator) +
+            rightPaint.measureText(rightText)
+        var x = centerX - (totalWidth / 2f)
+        canvas.drawText(leftText, x, baselineY, leftPaint)
+        x += leftPaint.measureText(leftText)
+        canvas.drawText(separator, x, baselineY, separatorPaint)
+        x += separatorPaint.measureText(separator)
+        canvas.drawText(rightText, x, baselineY, rightPaint)
     }
 
     private fun parseColor(value: String): Int = runCatching { Color.parseColor(value) }.getOrDefault(Color.WHITE)
