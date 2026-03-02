@@ -75,3 +75,12 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// Some external tooling expects the Java plugin's `testClasses` task.
+// This Android module exposes variant-specific test tasks instead, so
+// provide a compatibility alias that runs the default unit test variant.
+tasks.register("testClasses") {
+    group = "verification"
+    description = "Compatibility alias for Android unit tests."
+    dependsOn("testDebugUnitTest")
+}

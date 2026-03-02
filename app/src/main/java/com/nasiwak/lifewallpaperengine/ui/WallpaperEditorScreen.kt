@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -67,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nasiwak.lifewallpaperengine.model.DeviceCatalog
 import com.nasiwak.lifewallpaperengine.model.DaysLayoutMode
 import com.nasiwak.lifewallpaperengine.model.ThemePreset
+import com.nasiwak.lifewallpaperengine.model.WallpaperConfig
 import com.nasiwak.lifewallpaperengine.model.WallpaperMode
 import com.nasiwak.lifewallpaperengine.model.WallpaperTarget
 import com.nasiwak.lifewallpaperengine.wallpaper.WallpaperApplier
@@ -86,6 +88,7 @@ fun LifeWallpaperApp(viewModel: WallpaperViewModel) {
     val config by viewModel.config.collectAsStateWithLifecycle()
     val brandOptions = remember { DeviceCatalog.brands }
     val deviceOptions = remember(config.deviceProfile.brand) { DeviceCatalog.byBrand(config.deviceProfile.brand) }
+    val defaultConfig = remember { WallpaperConfig() }
 
     var birthDateDraft by rememberSaveable { mutableStateOf(config.birthDate.toString()) }
     LaunchedEffect(config.birthDate) {
@@ -250,7 +253,30 @@ fun LifeWallpaperApp(viewModel: WallpaperViewModel) {
                 }
             }
 
-            Section("Spacing") {
+            Section(
+                title = "Spacing",
+                headerAction = {
+                    TextButton(
+                        onClick = {
+                            viewModel.update {
+                                it.copy(
+                                    topPaddingRatio = defaultConfig.topPaddingRatio,
+                                    bottomPaddingRatio = defaultConfig.bottomPaddingRatio,
+                                    sidePaddingRatio = defaultConfig.sidePaddingRatio,
+                                    dotSpacingRatio = defaultConfig.dotSpacingRatio,
+                                )
+                            }
+                        },
+                        enabled =
+                            config.topPaddingRatio != defaultConfig.topPaddingRatio ||
+                            config.bottomPaddingRatio != defaultConfig.bottomPaddingRatio ||
+                            config.sidePaddingRatio != defaultConfig.sidePaddingRatio ||
+                            config.dotSpacingRatio != defaultConfig.dotSpacingRatio,
+                    ) {
+                        Text("Reset")
+                    }
+                },
+            ) {
                 SliderRow(
                     label = "Top padding",
                     value = config.topPaddingRatio,
@@ -368,6 +394,7 @@ fun LifeWallpaperApp(viewModel: WallpaperViewModel) {
 @Composable
 private fun Section(
     title: String,
+    headerAction: @Composable (RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
@@ -382,12 +409,19 @@ private fun Section(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    headerAction?.invoke(this)
+                }
                 HorizontalDivider()
                 content()
             },
