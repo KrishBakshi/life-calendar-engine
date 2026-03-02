@@ -149,10 +149,131 @@ object WallpaperRenderer {
 
         when (config.wallpaperMode) {
             WallpaperMode.YEAR_MONTHS -> drawYearMonths(canvas, config, width, height, now)
+            WallpaperMode.YEAR_QUARTERS -> drawYearQuarters(canvas, config, width, height, now)
             WallpaperMode.YEAR_DAYS -> drawYearDays(canvas, config, width, height, now)
             WallpaperMode.LIFE -> drawLife(canvas, config, width, height, now)
         }
         return bitmap
+    }
+
+    private fun drawYearQuarters(
+        canvas: Canvas,
+        config: WallpaperConfig,
+        width: Int,
+        height: Int,
+        now: ZonedDateTime,
+    ) {
+        val today = now.toLocalDate()
+        val currentYear = today.year
+        val aspectRatio = height.toFloat() / width.toFloat()
+        val topPadding = if (aspectRatio > 2f) max(config.topPaddingRatio, 0.28f) else config.topPaddingRatio
+        val sidePadding = when {
+            aspectRatio > 2.1f -> min(config.sidePaddingRatio, 0.12f)
+            aspectRatio > 2f -> min(config.sidePaddingRatio, 0.15f)
+            else -> config.sidePaddingRatio
+        }
+
+        val safeTop = height * topPadding
+        val safeBottom = height * config.bottomPaddingRatio
+        val safeHeight = height - safeTop - safeBottom
+        val paddingX = width * sidePadding
+        val availableWidth = width - (paddingX * 2f)
+        val monthModeCellWidth = availableWidth / 3f
+        val monthModeMaxDotSizeH = monthModeCellWidth / 8f
+        val monthModeMaxMonthBlockHeight = safeHeight / 4f
+        val monthModeMaxDotSizeV = monthModeMaxMonthBlockHeight / 9f
+        val monthModeDotSize = min(min(monthModeMaxDotSizeH, monthModeMaxDotSizeV), 20f)
+        val monthModeStatsFontSize = monthModeDotSize * 1.6f
+        val quarterGap = 0f
+        val quarterWidth = (availableWidth - quarterGap) / 2f
+        val quarterHeight = (safeHeight - quarterGap) / 2f
+        val innerPadding = quarterWidth * 0.012f
+        val monthGridWidth = quarterWidth - (2f * innerPadding)
+        val maxDotWidth = monthGridWidth / 8f
+        val maxDotHeight = quarterHeight / 33f
+        val dotSize = min(min(maxDotWidth, maxDotHeight), monthModeDotSize)
+        val dotGap = dotSize * 0.42f
+        val quarterLabelSize = dotSize * 0.95f
+        val monthTopInset = dotSize * 0.12f
+        val monthBlockHeight = monthTopInset + dotSize + (6f * dotSize) + (5f * dotGap)
+        val monthGap = dotSize * 0.09f
+        val quarterGridWidth = (7f * dotSize) + (6f * dotGap)
+        val quarterContentHeight = (3f * monthBlockHeight) + (2f * monthGap)
+        val quarterHorizontalSlack = max(0f, monthGridWidth - quarterGridWidth)
+        val quarterVerticalSlack = max(0f, quarterHeight - quarterContentHeight)
+        val targetCenterGap = dotSize * 3f
+        val currentHorizontalGap = innerPadding * 2f
+        val horizontalCenterInset = min(quarterHorizontalSlack, max(0f, (targetCenterGap - currentHorizontalGap) / 2f))
+        val verticalCenterInset = min(quarterVerticalSlack, targetCenterGap / 2f)
+        val statsFontSize = monthModeStatsFontSize
+        val statsGapFromQuarterBlocks = dotSize * 4f
+        val contentHeight = safeHeight + if (config.showStats) statsFontSize + statsGapFromQuarterBlocks else 0f
+        val baseY = max(safeTop * 0.9f, safeTop + ((safeHeight - contentHeight.coerceAtMost(safeHeight)) / 2f))
+        val bottomQuarterTop = baseY + quarterHeight + verticalCenterInset
+        val bottomQuarterBottom = bottomQuarterTop + quarterContentHeight
+        val statsY = bottomQuarterBottom + statsGapFromQuarterBlocks
+
+        for (quarterIndex in 0 until 4) {
+            val quarterRow = quarterIndex / 2
+            val quarterCol = quarterIndex % 2
+            val quarterX = paddingX + (quarterCol * (quarterWidth + quarterGap))
+            val quarterY = baseY + (quarterRow * (quarterHeight + quarterGap))
+            val horizontalContentOffset = if (quarterCol == 0) {
+                quarterHorizontalSlack - horizontalCenterInset
+            } else {
+                horizontalCenterInset
+            }
+            val verticalContentOffset = if (quarterRow == 0) {
+                quarterVerticalSlack - verticalCenterInset
+            } else {
+                verticalCenterInset
+            }
+            val quarterLabelX = quarterX + innerPadding + horizontalContentOffset
+            val startMonth = quarterIndex * 3
+
+            repeat(3) { monthOffset ->
+                val monthIndex = startMonth + monthOffset
+                val monthTop = quarterY + verticalContentOffset + (monthOffset * (monthBlockHeight + monthGap))
+                val gridStartX = quarterX + innerPadding + horizontalContentOffset
+                val gridStartY = monthTop + monthTopInset + dotSize
+                val ym = YearMonth.of(currentYear, monthIndex + 1)
+                val offset = weekdayOffset(LocalDate.of(currentYear, monthIndex + 1, 1), config.isMondayFirst)
+
+                if (monthOffset == 0) {
+                    canvas.drawText(
+                        "Q${quarterIndex + 1}",
+                        quarterLabelX,
+                        gridStartY + (dotSize * 0.32f),
+                        textPaint(config.palette.text, quarterLabelSize, true).apply { textAlign = Paint.Align.LEFT },
+                    )
+                }
+
+                for (cell in 0 until 42) {
+                    val dayNumber = cell - offset + 1
+                    if (dayNumber !in 1..ym.lengthOfMonth()) continue
+                    val row = cell / 7
+                    val column = cell % 7
+                    val day = LocalDate.of(currentYear, monthIndex + 1, dayNumber)
+                    canvas.drawCircle(
+                        gridStartX + (column * (dotSize + dotGap)) + (dotSize / 2f),
+                        gridStartY + (row * (dotSize + dotGap)) + (dotSize / 2f),
+                        dotSize / 2f,
+                        fillPaint(dayColor(config, day, today)),
+                    )
+                }
+            }
+        }
+
+        if (config.showStats) {
+            val totalDays = today.lengthOfYear()
+            val stats = "${totalDays - today.dayOfYear}d left - ${((today.dayOfYear / totalDays.toFloat()) * 100f).toInt()}%"
+            canvas.drawText(
+                stats,
+                width / 2f,
+                statsY,
+                textPaint(config.palette.text, statsFontSize).apply { textAlign = Paint.Align.CENTER },
+            )
+        }
     }
 
     private fun drawYearMonths(
